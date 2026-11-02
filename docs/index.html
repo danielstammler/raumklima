@@ -1003,7 +1003,7 @@ window.RK_CONFIG = {"mode": "live"};
     var gapT = gapLimit(room.s), gapH = gapLimit(room.h), gapV = gapLimit(vs), gapO = Math.max(gapLimit(m.outdoor), 2 * 36e5);
     var small = mobile ? 78 : 88;
     var panels = [
-      { key: 'temp', h: mobile ? 190 : 230 },
+      { key: 'temp', h: mobile ? 190 : 230, axis: true },
       { key: 'valve', h: mobile ? 86 : 100 },
       { key: 'hum', h: small },
       { key: 'out', h: small, axis: true }
