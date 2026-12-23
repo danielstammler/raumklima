@@ -208,7 +208,7 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
       <p class="sub">20 Räume auf 4 Etagen · Loxone-Messwerte alle 10 Minuten</p>
       <div class="status" id="status" aria-live="polite">
         <span class="chip" id="status-chip"><span class="dot"></span><span id="status-label">Lädt …</span></span>
-        <span id="status-text" class="num">Daten werden aus dem Google Sheet geladen.</span>
+        <span id="status-text" class="num">Daten werden geladen.</span>
       </div>
     </div>
     <div class="range" role="radiogroup" aria-label="Zeitraum" id="range">
@@ -311,7 +311,7 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
           <li>„Im Soll“ heißt: Ist-Temperatur höchstens 0,5 K vom Sollwert entfernt.</li>
           <li>Die Außentemperatur stammt aus dem Open-Meteo-Wettermodell, nicht von einem Sensor am Haus.</li>
           <li>Die Ventilöffnung ist die Stellung des Stellantriebs, kein gemessener Wärmeverbrauch.</li>
-          <li>Modus-Bezeichnungen kommen aus dem Codebook im Sheet. Nicht dokumentierte Codes werden als Rohcode angezeigt.</li>
+          <li>Modus-Bezeichnungen kommen aus dem Codebook der Daten. Nicht dokumentierte Codes werden als Rohcode angezeigt.</li>
           <li>Alle Zeiten in deutscher Zeit (Europe/Berlin).</li>
         </ul>
         <div class="table-wrap" id="codebook-table"></div>
@@ -330,7 +330,8 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
   'use strict';
 
   /* ---------- Konfiguration ---------- */
-  var CFG = Object.assign({ mode: 'live', sheetId: '1PRRNewgk2MVyh_9-VGFao4YBhNLhzdvUvgcVphER0yg', refreshMinutes: 5 }, window.RK_CONFIG || {});
+  // dataUrl: Ausfuhr aus der Loxone-Datenbank (Zweig „daten“, seit 23.12.2026). Leer = alter Weg über das Google Sheet.
+  var CFG = Object.assign({ mode: 'live', sheetId: '1PRRNewgk2MVyh_9-VGFao4YBhNLhzdvUvgcVphER0yg', dataUrl: 'https://raw.githubusercontent.com/danielstammler/raumklima/daten/', refreshMinutes: 5 }, window.RK_CONFIG || {});
   var GID = { temperatures: 10000, humidity: 10001, valves: 10002, outdoor: 10003, controllers: 10005, actuators: 10006, codebook: 10007, sync_status: 10010 };
   // Spalten je Tab (Buchstaben = Position im Sheet; wird beim Laden gegen die Kopfzeile geprüft)
   var SPEC = {
@@ -495,6 +496,28 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
     if (!snapParsed[table]) snapParsed[table] = d3.csvParse((snapshot.tables && snapshot.tables[table]) || '');
     return snapParsed[table];
   }
+  // Live aus der Ausfuhr: stand.json (klein) zeigt den neuesten Messzeitpunkt, daten.json enthält alle Tabellen
+  // wie eine Momentaufnahme und wird nur bei neuem Stand geladen.
+  var FILE = CFG.mode === 'live' && !!CFG.dataUrl;
+  function fetchJson(name, v) {
+    return fetch(CFG.dataUrl + name + '?v=' + encodeURIComponent(v), { cache: 'no-store', credentials: 'omit' }).then(function (res) {
+      if (!res.ok) throw new Error('Die Datenablage antwortet mit Fehler ' + res.status + '.');
+      return res.json();
+    });
+  }
+  function fetchStand() { return fetchJson('stand.json', Date.now()); }
+  function refreshData(st) {
+    if (snapshot && snapshot.latest_measurement_utc === st.latest_measurement_utc) return Promise.resolve(false);
+    return fetchJson('daten.json', st.latest_measurement_utc).then(function (d) {
+      if (!d || !d.tables) throw new Error('Die Datenablage liefert keine Tabellen.');
+      snapshot = d; snapParsed = {};
+      return true;
+    });
+  }
+  function ensureData(fresh) {
+    if (snapshot && !fresh) return Promise.resolve(false);
+    return fetchStand().then(refreshData);
+  }
   var HOURLY = /T..:0.:/;
   function filterRows(rows, range) {
     if (!range) return rows;
@@ -521,7 +544,7 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
   function sameCols(a, b) { return a && a.length === b.length && a.every(function (c, i) { return c === b[i]; }); }
   function query(table, range) {
     var spec = SPEC[table];
-    if (CFG.mode === 'snapshot') return Promise.resolve(filterRows(snapRows(table), spec.ts ? range : null));
+    if (CFG.mode === 'snapshot' || FILE) return Promise.resolve(filterRows(snapRows(table), spec.ts ? range : null));
     var tq = 'select ' + spec.sel;
     if (spec.ts && range) {
       tq += ' where ' + spec.ts + " >= '" + range.fromKey + "'";
@@ -1459,18 +1482,20 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
       if (href) { var a = el('a', { href: href, target: '_blank', rel: 'noopener' }, v); dd.appendChild(a); } else dd.textContent = v;
       dl.appendChild(dd);
     }
-    row('Datenquelle', 'Google Sheet „loxone_climate“', 'https://docs.google.com/spreadsheets/d/' + CFG.sheetId + '/edit?gid=10000');
-    row('Abruf', CFG.mode === 'snapshot' ? 'Momentaufnahme vom ' + fDayTime(tms(snapshot.generated) || m.latest) : 'live aus dem Sheet, Prüfung alle ' + CFG.refreshMinutes + ' Minuten');
+    var ausDb = /^raumklima-ausfuhr/.test(m.sync.owner || '');
+    if (ausDb) row('Datenquelle', 'Loxone-Datenbank, Ausfuhr alle 10 Minuten', 'https://github.com/danielstammler/raumklima/tree/daten');
+    else row('Datenquelle', 'Google Sheet „loxone_climate“', 'https://docs.google.com/spreadsheets/d/' + CFG.sheetId + '/edit?gid=10000');
+    row('Abruf', CFG.mode === 'snapshot' ? 'Momentaufnahme vom ' + fDayTime(tms(snapshot.generated) || m.latest) : 'live aus ' + (FILE ? 'der Ausfuhr' : 'dem Sheet') + ', Prüfung alle ' + CFG.refreshMinutes + ' Minuten');
     row('Neuester Messwert', fDayTime(m.latest));
     var ls = tms(m.sync.last_success_utc);
-    if (isFinite(ls)) row('Letzte Synchronisierung', fDayTime(ls) + (m.sync.state ? ' · Status „' + m.sync.state + '“' : ''));
+    if (isFinite(ls)) row(ausDb ? 'Letzte Ausfuhr' : 'Letzte Synchronisierung', fDayTime(ls) + (m.sync.state ? ' · Status „' + m.sync.state + '“' : ''));
     if (isFinite(m.firstSeen)) row('Aufzeichnung seit', fDayTime(m.firstSeen));
     var counts = null;
     try { counts = JSON.parse(m.sync.row_counts_json || 'null'); } catch (e) { counts = null; }
     if (counts && typeof counts === 'object') {
       var parts = [];
       [['temperatures', 'Temperaturen'], ['humidity', 'Luftfeuchte'], ['valves', 'Ventile'], ['outdoor', 'Außen']].forEach(function (p) { if (counts[p[0]] != null) parts.push(p[1] + ' ' + nfInt.format(+counts[p[0]])); });
-      if (parts.length) row('Zeilen im Sheet', parts.join(' · '));
+      if (parts.length) row(ausDb ? 'Zeilen in der Datenbank' : 'Zeilen im Sheet', parts.join(' · '));
     }
     row('Erfasst', m.rooms.length + ' Raumregler · ' + m.actuators.length + ' Stellantriebe');
     var rk = state.model.range;
@@ -1499,7 +1524,8 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
     var seq = ++loadSeq;
     state.loading = true; $('rk').classList.add('is-loading');
     var refs = ['sync_status', 'controllers', 'actuators', 'codebook'];
-    return Promise.all(refs.map(function (t) { return query(t); })).then(function (r) {
+    var pre = FILE ? ensureData(!!state.error) : Promise.resolve();
+    return pre.then(function () { return Promise.all(refs.map(function (t) { return query(t); })); }).then(function (r) {
       var raw = { sync_status: r[0], controllers: r[1], actuators: r[2], codebook: r[3] };
       var sync = {}; raw.sync_status.forEach(function (x) { sync[x.key] = x.value; });
       var latest = tms(sync.latest_measurement_utc);
@@ -1519,7 +1545,7 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
     }).catch(function (e) {
       if (seq !== loadSeq) return;
       state.error = (e && e.message) || 'Unbekannter Fehler.';
-      if (/Failed to fetch|NetworkError|Load failed/i.test(state.error)) state.error = 'Keine Verbindung zu Google Sheets.';
+      if (/Failed to fetch|NetworkError|Load failed/i.test(state.error)) state.error = FILE ? 'Keine Verbindung zur Datenablage auf GitHub.' : 'Keine Verbindung zu Google Sheets.';
       renderStatus(); renderBanner();
       if (!state.model) { clear($('house')); $('house').appendChild(el('p', { class: 'empty' }, 'Keine Daten.')); }
     }).then(function () {
@@ -1529,6 +1555,14 @@ body { margin: 0; background: var(--page); color: var(--ink); font-family: var(-
   }
   function checkForNew() {
     if (CFG.mode !== 'live' || state.loading || document.visibilityState !== 'visible') return;
+    if (FILE) {
+      fetchStand().then(function (st) {
+        var t = tms(st.latest_measurement_utc);
+        if (!state.model || (isFinite(t) && t !== state.model.latest) || state.error) return refreshData(st).then(function () { load(false); });
+        state.lastFetch = Date.now(); renderStatus();
+      }).catch(function () { /* nächster Versuch beim nächsten Intervall */ });
+      return;
+    }
     query('sync_status').then(function (rows) {
       var v = null; rows.forEach(function (r) { if (r.key === 'latest_measurement_utc') v = r.value; });
       var t = tms(v);
